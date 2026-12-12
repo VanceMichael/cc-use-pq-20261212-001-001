@@ -8,7 +8,7 @@ export type Origin =
       status: "found";
       ref: PageRef;
       station: number;
-      type: "plan" | "grant" | "samples" | "correction";
+      type: "plan" | "grant" | "samples" | "correction" | "handover";
       byteStart: number;
       byteEnd: number;
     };

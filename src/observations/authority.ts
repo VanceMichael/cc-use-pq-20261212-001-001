@@ -1,5 +1,5 @@
 import type { PageRef } from "../wire/volume.js";
-import type { DeviceGrant, StationPlan } from "../wire/records.js";
+import type { DeviceGrant, HandoverDeclaration, StationPlan } from "../wire/records.js";
 import { pagesOf, type Archive } from "./intake.js";
 
 export interface Window {
@@ -91,6 +91,36 @@ export function authorisedDevice(devices: RegisteredDevice[], tick: number): Dev
     return { status: "handoff-conflict", evidence: matching.flatMap(device => device.evidence) };
   }
   return { status: "authorised", device: matching[0] };
+}
+
+export interface RegisteredHandover {
+  declaration: HandoverDeclaration;
+  evidence: PageRef[];
+}
+
+function handoverKey(declaration: HandoverDeclaration): string {
+  return [
+    declaration.start,
+    declaration.end,
+    declaration.primary.device,
+    declaration.primary.grant,
+    declaration.backup.device,
+    declaration.backup.grant,
+  ].join(":");
+}
+
+export function registerHandovers(archive: Archive, station: number): RegisteredHandover[] {
+  const groups = new Map<string, RegisteredHandover>();
+  for (const { record, ref } of pagesOf(archive, station, "handover")) {
+    const key = handoverKey(record);
+    const previous = groups.get(key);
+    if (previous) {
+      previous.evidence.push(ref);
+    } else {
+      groups.set(key, { declaration: record, evidence: [ref] });
+    }
+  }
+  return Array.from(groups.values());
 }
 
 export interface DeviceInterval {

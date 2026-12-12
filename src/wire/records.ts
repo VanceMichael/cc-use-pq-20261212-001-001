@@ -53,7 +53,21 @@ export type ObservationCorrection = {
   after: Reading;
 };
 
-export type RainRecord = StationPlan | DeviceGrant | SampleRun | ObservationCorrection;
+export type HandoverDevice = {
+  device: number;
+  grant: number;
+};
+
+export type HandoverDeclaration = {
+  kind: "handover";
+  station: number;
+  start: number;
+  end: number;
+  primary: HandoverDevice;
+  backup: HandoverDevice;
+};
+
+export type RainRecord = StationPlan | DeviceGrant | SampleRun | ObservationCorrection | HandoverDeclaration;
 
 const MAX_U16 = 0xffff;
 const KIND_BY_TYPE = {
@@ -61,6 +75,7 @@ const KIND_BY_TYPE = {
   grant: 2,
   samples: 3,
   correction: 4,
+  handover: 5,
 } as const;
 
 export function recordType(record: RainRecord): number {
@@ -209,6 +224,28 @@ export function decodeRecord(type: number, bytes: Buffer, version: Version): Rai
       after: readingValue(io.u16(bytes, 14)),
     };
   }
+  if (type === KIND_BY_TYPE.handover) {
+    if (version === 1) {
+      throw new RangeError("version one cannot contain handovers");
+    }
+    expectLength(bytes, 18);
+    const start = io.u32(bytes, 2);
+    const end = io.u32(bytes, 6);
+    validRange(start, end);
+    const primary = { device: deviceId(io.u16(bytes, 10)), grant: revision(io.u16(bytes, 12)) };
+    const backup = { device: deviceId(io.u16(bytes, 14)), grant: revision(io.u16(bytes, 16)) };
+    if (primary.device === backup.device && primary.grant === backup.grant) {
+      throw new RangeError("handover roles must differ");
+    }
+    return {
+      kind: "handover",
+      station: stationId(io.u16(bytes, 0)),
+      start,
+      end,
+      primary,
+      backup,
+    };
+  }
   throw new RangeError("unknown record type");
 }
 
@@ -224,6 +261,19 @@ export function encodeRecord(record: RainRecord, version: Version): Buffer {
     io.write32(bytes, 8, record.end);
     bytes.writeUInt8(validInterval(record.interval), 12);
     io.write16(bytes, 13, integerField(record.band, 1, CODEC_LIMITS.reading, "band"));
+    decodeRecord(recordType(record), bytes, version);
+    return bytes;
+  }
+  if (record.kind === "handover") {
+    const bytes = Buffer.alloc(18);
+    validRange(record.start, record.end);
+    io.write16(bytes, 0, station);
+    io.write32(bytes, 2, record.start);
+    io.write32(bytes, 6, record.end);
+    io.write16(bytes, 10, deviceId(record.primary.device));
+    io.write16(bytes, 12, revision(record.primary.grant));
+    io.write16(bytes, 14, deviceId(record.backup.device));
+    io.write16(bytes, 16, revision(record.backup.grant));
     decodeRecord(recordType(record), bytes, version);
     return bytes;
   }

@@ -6,7 +6,7 @@ import type { RainRecord, Version } from "../wire/records.js";
 
 export type ExportBlock = {
   sequence: number;
-  reason: "unrepresentable-correction" | "original-page-invalid";
+  reason: "unrepresentable-correction" | "unrepresentable-handover" | "original-page-invalid";
 };
 
 export function convertVolume(original: Volume, version: Version):
@@ -20,6 +20,9 @@ export function convertVolume(original: Volume, version: Version):
   for (const page of original.pages) {
     if (page.record.kind === "correction" && version === 1) {
       blocked.push({ sequence: page.ref.sequence, reason: "unrepresentable-correction" });
+    }
+    if (page.record.kind === "handover" && version === 1) {
+      blocked.push({ sequence: page.ref.sequence, reason: "unrepresentable-handover" });
     }
     records.push(page.record);
   }
@@ -59,6 +62,11 @@ function relevantVolumes(archive: Archive, window: Window): number[] {
   }
   for (const { ref, record } of pagesOf(archive, window.station, "correction")) {
     if (record.tick >= window.start && record.tick < window.end) {
+      add(ref.volume);
+    }
+  }
+  for (const { ref, record } of pagesOf(archive, window.station, "handover")) {
+    if (record.start < window.end && record.end > window.start) {
       add(ref.volume);
     }
   }

@@ -1,11 +1,26 @@
 import type { ObservationCorrection, Reading } from "../wire/records.js";
 import type { PageRef } from "../wire/volume.js";
-import { authorisedDevice, choosePlan, registerDevices, type Window } from "./authority.js";
+import {
+  authorisedDevice,
+  choosePlan,
+  registerDevices,
+  registerHandovers,
+  type RegisteredDevice,
+  type RegisteredHandover,
+  type Window,
+} from "./authority.js";
 import { ARCHIVE_LIMITS, pagesOf, type Archive } from "./intake.js";
 
 export type CellStatus =
   | "measured" | "explicit-missing" | "no-sample" | "reading-conflict"
-  | "correction-conflict" | "no-device" | "handoff-conflict";
+  | "correction-conflict" | "no-device" | "handoff-conflict"
+  | "handover-conflict" | "primary-silent" | "backup-damaged";
+
+export interface SupplementaryFill {
+  declaration: PageRef[];
+  missing: PageRef[];
+  adopted: PageRef[];
+}
 
 export interface ObservationCell {
   tick: number;
@@ -14,6 +29,7 @@ export interface ObservationCell {
   reading: Reading;
   sources: PageRef[];
   amendments: PageRef[];
+  supplementary: SupplementaryFill | null;
 }
 export type Series =
   | { status: "no-plan" | "plan-conflict" | "off-grid"; window: Window; planSources: PageRef[] }
@@ -93,6 +109,97 @@ function applyAmendments(cell: ObservationCell, corrections: Amendment[]): void 
   cell.status = cell.reading === null ? "explicit-missing" : "measured";
 }
 
+function roleKey(device: number, grant: number): string {
+  return device + ":" + grant;
+}
+
+function grantedRoles(devices: RegisteredDevice[], tick: number): Map<string, RegisteredDevice> {
+  const roles = new Map<string, RegisteredDevice>();
+  for (const device of devices) {
+    if (device.grant.start <= tick && tick < device.grant.end) {
+      roles.set(roleKey(device.grant.device, device.grant.grant), device);
+    }
+  }
+  return roles;
+}
+
+function resolveHandover(
+  cell: ObservationCell,
+  ownerEvidence: PageRef[],
+  handovers: RegisteredHandover[],
+  devices: RegisteredDevice[],
+  samplesAt: Sample[] | undefined,
+  correctionsAt: Amendment[] | undefined,
+  tick: number,
+): void {
+  cell.sources.push(...ownerEvidence);
+  const covering = handovers.filter(({ declaration }) =>
+    declaration.start <= tick && tick < declaration.end);
+  if (!covering.length) {
+    cell.status = "handoff-conflict";
+    return;
+  }
+  cell.sources.push(...covering.flatMap(({ evidence }) => evidence));
+  if (covering.length > 1) {
+    cell.status = "handover-conflict";
+    return;
+  }
+  const { declaration } = covering[0];
+  const roles = grantedRoles(devices, tick);
+  const primaryRole = roles.get(roleKey(declaration.primary.device, declaration.primary.grant));
+  const backupRole = roles.get(roleKey(declaration.backup.device, declaration.backup.grant));
+  if (roles.size !== 2 || !primaryRole || !backupRole) {
+    cell.status = "handoff-conflict";
+    return;
+  }
+  cell.device = declaration.primary.device;
+  const primaryReadings = (samplesAt ?? []).filter(item =>
+    item.device === declaration.primary.device && item.grant === declaration.primary.grant);
+  if (!primaryReadings.length) {
+    cell.status = "primary-silent";
+    return;
+  }
+  cell.sources.push(...primaryReadings.map(sample => sample.ref));
+  const first = primaryReadings[0].value;
+  if (primaryReadings.some(item => item.value !== first)) {
+    cell.status = "reading-conflict";
+    return;
+  }
+  cell.reading = first;
+  const primaryCorrections = (correctionsAt ?? []).filter(item =>
+    item.value.device === declaration.primary.device && item.value.grant === declaration.primary.grant);
+  applyAmendments(cell, primaryCorrections);
+  if (cell.status === "correction-conflict" || cell.reading !== null) {
+    return;
+  }
+  const missing = [
+    ...primaryReadings.map(sample => sample.ref),
+    ...primaryCorrections.map(amendment => amendment.ref),
+  ];
+  const backupReadings = (samplesAt ?? []).filter(item =>
+    item.device === declaration.backup.device && item.grant === declaration.backup.grant);
+  if (!backupReadings.length) {
+    cell.status = "backup-damaged";
+    return;
+  }
+  cell.sources.push(...backupReadings.map(sample => sample.ref));
+  const adopted = backupReadings[0].value;
+  if (backupReadings.some(item => item.value !== adopted)) {
+    cell.status = "backup-damaged";
+    return;
+  }
+  cell.device = declaration.backup.device;
+  cell.reading = adopted;
+  cell.supplementary = {
+    declaration: covering[0].evidence,
+    missing,
+    adopted: backupReadings.map(sample => sample.ref),
+  };
+  const backupCorrections = (correctionsAt ?? []).filter(item =>
+    item.value.device === declaration.backup.device && item.value.grant === declaration.backup.grant);
+  applyAmendments(cell, backupCorrections);
+}
+
 export function readSeries(archive: Archive, window: Window): Series {
   const selected = choosePlan(archive, window);
   if (selected.status !== "available") {
@@ -105,6 +212,7 @@ export function readSeries(archive: Archive, window: Window): Series {
   const samples = gatherSamples(archive, window, plan.interval);
   const corrections = gatherAmendments(archive, window);
   const devices = registerDevices(archive, window.station);
+  const handovers = registerHandovers(archive, window.station);
   const cells: ObservationCell[] = [];
   for (let tick = window.start; tick < window.end; tick += plan.interval) {
     const owner = authorisedDevice(devices, tick);
@@ -115,8 +223,13 @@ export function readSeries(archive: Archive, window: Window): Series {
       reading: null,
       sources: [],
       amendments: [],
+      supplementary: null,
     };
     cells.push(cell);
+    if (owner.status === "handoff-conflict") {
+      resolveHandover(cell, owner.evidence, handovers, devices, samples.get(tick), corrections.get(tick), tick);
+      continue;
+    }
     if (owner.status !== "authorised") {
       cell.status = owner.status;
       cell.sources = owner.evidence;

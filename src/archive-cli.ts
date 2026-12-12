@@ -1,6 +1,6 @@
 import { open, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { assertWindow, describeHandoffs, type Window } from "./observations/authority.js";
+import { assertWindow, describeHandoffs, registerHandovers, type Window } from "./observations/authority.js";
 import { checkCoverage, compareCoverage } from "./observations/coverage.js";
 import { readSeries } from "./observations/effective.js";
 import { ARCHIVE_LIMITS, collect, type Archive } from "./observations/intake.js";
@@ -81,6 +81,7 @@ async function loadReceipt(file: string | undefined): Promise<unknown> {
 export const USAGE = [
   "inventory VOLUME...",
   "coverage|series|handoffs|release STATION START END VOLUME...",
+  "declarations STATION VOLUME...",
   "verify|trace RECEIPT VOLUME...",
   "compare STATION START END OLD_VOLUME... -- NEW_VOLUME...",
   "convert VOLUME_ID VERSION OUTPUT VOLUME...",
@@ -90,6 +91,21 @@ export async function cli(args: string[]): Promise<unknown> {
   const [mode, ...inputs] = args;
   if (mode === "inventory") {
     return reportInventory(await loadArchive(inputs));
+  }
+  if (mode === "declarations") {
+    const station = natural(inputs[0], "station");
+    if (station < 1 || station > 65_535) {
+      throw new RangeError("invalid station");
+    }
+    const archive = await loadArchive(inputs.slice(1));
+    return registerHandovers(archive, station).map(({ declaration, evidence }) => ({
+      station: declaration.station,
+      start: declaration.start,
+      end: declaration.end,
+      primary: declaration.primary,
+      backup: declaration.backup,
+      evidence,
+    }));
   }
   if (mode === "verify" || mode === "trace") {
     const receipt = await loadReceipt(inputs[0]);
